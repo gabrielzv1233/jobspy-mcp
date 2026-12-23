@@ -6,13 +6,17 @@ from typing import Annotated, Optional
 from mcp.server.fastmcp import FastMCP
 
 from jobspy_mcp.serializer import dataframe_to_json_records
+from jobspy_mcp.cache import find_job, save_jobs
+from jobspy_mcp.extract import compact_job, enrich
+from jobspy_mcp.resolver import InvalidJobURL, canonical_job_url, fetch_job_page
 
 mcp = FastMCP(
     name="jobspy-mcp",
     instructions=(
         "Search for jobs across LinkedIn, Indeed, Glassdoor, ZipRecruiter, "
         "Google, Bayt, Naukri, and BDJobs. Use search_jobs to query job boards "
-        "and list_job_sites to see available sources."
+        "and list_job_sites to see available sources. Use get_job_by_url "
+        "for individual job links; Indeed job pages may be blocked unless cached."
     ),
 )
 
@@ -141,6 +145,15 @@ async def search_jobs(
         Optional[str],
         "Override the HTTP User-Agent sent to job boards.",
     ] = None,
+    compact: Annotated[
+        bool,
+        "Return compact records without descriptions to save context. "
+        "Full records remain available through get_job_by_url if caching is enabled.",
+    ] = False,
+    cache_results: Annotated[
+        bool,
+        "Store returned job records in the persistent SQLite cache (default True).",
+    ] = True,
 ) -> dict:
     """Search jobs across multiple job boards."""
     kwargs: dict = {
@@ -168,8 +181,19 @@ async def search_jobs(
 
     try:
         df = await asyncio.to_thread(_run_scrape, kwargs)
-        records = dataframe_to_json_records(df)
-        return {"total": len(records), "jobs": records}
+        records = [enrich(record) for record in dataframe_to_json_records(df)]
+        cached = 0
+        cache_warning = None
+        if cache_results:
+            try:
+                cached = await asyncio.to_thread(save_jobs, records)
+            except (OSError, ValueError, RuntimeError) as exc:
+                cache_warning = f"Job cache unavailable: {exc}"
+        returned = [compact_job(job) for job in records] if compact else records
+        result = {"total": len(records), "jobs": returned, "cached": cached}
+        if cache_warning:
+            result["cache_warning"] = cache_warning
+        return result
     except Exception as exc:
         return {
             "error": type(exc).__name__,
@@ -185,3 +209,38 @@ def _run_scrape(kwargs: dict):
     # Strip None values so JobSpy applies its own defaults
     clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
     return scrape_jobs(**clean_kwargs)
+
+
+@mcp.tool(
+    name="get_job_by_url",
+    description=(
+        "Resolve an individual Indeed, LinkedIn, or FedEx job posting URL. "
+        "Previously searched Indeed jobs are returned from persistent cache "
+        "because direct Indeed listing pages may return 401/403. "
+        "Uncached URLs use an allowlisted HTTP fetch; no guarantee of availability."
+    ),
+)
+async def get_job_by_url(
+    url: Annotated[str, "Public Indeed, LinkedIn, or FedEx HTTPS job URL."],
+) -> dict:
+    try:
+        canonical, key = canonical_job_url(url)
+    except (InvalidJobURL, ValueError) as exc:
+        return {"url": url, "error": str(exc)}
+
+    if key:
+        cached = await asyncio.to_thread(find_job, key)
+        if cached:
+            return {"url": canonical, **cached}
+
+    result = await asyncio.to_thread(fetch_job_page, canonical)
+    if "description" in result:
+        result.update(
+            {k: v for k, v in enrich(result).items() if k in ("pay_evidence", "schedule_evidence")}
+        )
+    elif key and key.startswith("indeed:"):
+        result["hint"] = (
+            "Indeed blocks direct job-page requests. Search with search_jobs "
+            "and fetch_description=True to cache the listing by its job key."
+        )
+    return result

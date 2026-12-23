@@ -1,4 +1,5 @@
 import argparse
+from mcp.server.transport_security import TransportSecuritySettings
 
 from jobspy_mcp.server import mcp
 
@@ -26,6 +27,18 @@ def main() -> None:
         help="Port to bind for SSE/HTTP transports (default: 8000)",
     )
 
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help="Additional permitted HTTP Host header (repeatable).",
+    )
+    parser.add_argument(
+        "--allowed-origin",
+        action="append",
+        default=[],
+        help="Additional permitted HTTP Origin header (repeatable).",
+    )
     args = parser.parse_args()
 
     if args.transport == "stdio":
@@ -33,6 +46,15 @@ def main() -> None:
     else:
         mcp.settings.host = args.host
         mcp.settings.port = args.port
+        if args.transport == "streamable-http":
+            default_hosts = ["localhost:*", "127.0.0.1:*"]
+            default_origins = ["http://localhost:*", "http://127.0.0.1:*"]
+            # Explicitly allow the external host; never disable the protection.
+            mcp.settings.transport_security = TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=default_hosts + args.allowed_host,
+                allowed_origins=default_origins + args.allowed_origin,
+            )
         mcp.run(transport=args.transport)
 
 

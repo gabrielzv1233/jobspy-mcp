@@ -5,7 +5,6 @@ import json
 import pytest
 
 from jobspy_mcp.cache import find_job, save_jobs
-from jobspy_mcp.extract import evidence, compact_job, enrich
 from jobspy_mcp.resolver import InvalidJobURL, canonical_job_url, fetch_job_page
 
 
@@ -54,22 +53,6 @@ def test_cache_roundtrip(tmp_path, monkeypatch):
     assert find_job("indeed:0000000000000000") is None
 
 
-def test_evidence_does_not_guess_schedule():
-    output = evidence("Pay: $18.00 per hour\nSchedule: 6pm to 10pm\nOther duties")
-    assert "$18.00" in output["pay_evidence"][0]
-    assert "6pm to 10pm" in output["schedule_evidence"][0]
-    assert evidence("No shifts mentioned here.")["schedule_evidence"] == []
-
-
-def test_compact_removes_description():
-    result = compact_job(enrich({
-        "title": "Cashier", "description": "Pay: $16 per hour",
-        "job_url": "https://www.indeed.com/viewjob?jk=f69e18c0632fdc3d",
-    }))
-    assert "description" not in result
-    assert result["pay_evidence"]
-
-
 def test_jsonld_parse_without_live_network(monkeypatch):
     import jobspy_mcp.resolver as resolver
 
@@ -82,6 +65,7 @@ def test_jsonld_parse_without_live_network(monkeypatch):
         def iter_bytes(self):
             markup = '<script type="application/ld+json">' + json.dumps({
                 "@type": "JobPosting", "title": "Tester",
+                "employmentType": "PART_TIME",
                 "description": "<p>Saturday, $21 per hour</p>"
             }) + "</script>"
             yield markup.encode()
@@ -99,8 +83,9 @@ def test_jsonld_parse_without_live_network(monkeypatch):
 
     monkeypatch.setattr(resolver.httpx, "Client", Client)
     result = fetch_job_page("https://careers.fedex.com/example/job/id")
-    assert result["title"] == "Tester"
-    assert "Saturday" in result["description"]
+    assert result["job"]["title"] == "Tester"
+    assert result["job"]["employmentType"] == "PART_TIME"
+    assert "Saturday" in result["job"]["description"]
 
 
 @pytest.mark.asyncio
@@ -111,6 +96,7 @@ async def test_get_job_by_url_uses_cache(tmp_path, monkeypatch):
         "id": "in-f69e18c0632fdc3d",
         "title": "Cached job",
         "description": "Hours: Flexible",
+        "schedule_evidence": ["legacy"],
     }])
     def should_not_fetch(url):
         raise AssertionError("Should use SQLite cache")
@@ -120,6 +106,11 @@ async def test_get_job_by_url_uses_cache(tmp_path, monkeypatch):
     )
     assert found["job"]["title"] == "Cached job"
     assert found["source"] == "jobspy-cache"
+    assert found["job"]["description"] == "Hours: Flexible"
+    assert "schedule_evidence" not in found["job"]
+    filtered = await server.get_job_by_url(found["url"], exclude_fields=["description"])
+    assert "description" not in filtered["job"]
+    assert found["job"]["description"] == "Hours: Flexible"
 
 
 @pytest.mark.asyncio
@@ -133,7 +124,12 @@ async def test_search_populates_cache(tmp_path, monkeypatch):
         "title": "Student job",
         "description": "Pay: $17 per hour\nSchedule: weekends",
     }]))
-    result = await server.search_jobs(site_name=["indeed"], compact=True)
+    full = await server.search_jobs(site_name=["indeed"])
+    assert full["jobs"][0]["description"] == "Pay: $17 per hour\nSchedule: weekends"
+    assert "schedule_evidence" not in full["jobs"][0]
+    assert "pay_evidence" not in full["jobs"][0]
+    result = await server.search_jobs(site_name=["indeed"], exclude_fields=["description"])
     assert result["cached"] == 1
     assert "description" not in result["jobs"][0]
-    assert find_job("indeed:f69e18c0632fdc3d") is not None
+    cached = find_job("indeed:f69e18c0632fdc3d")
+    assert cached["job"] == full["jobs"][0]

@@ -88,9 +88,7 @@ def fetch_job_page(url: str) -> dict:
                 return {
                     "url": url,
                     "source": "jobposting-jsonld",
-                    "title": data.get("title"),
-                    "description": description,
-                    "job": data,
+                    "job": {**data, "description": description},
                 }
 
         description = soup.select_one(
@@ -101,8 +99,11 @@ def fetch_job_page(url: str) -> dict:
             return {
                 "url": url,
                 "source": "html",
-                "title": title.get_text(" ", strip=True) if title else None,
-                "description": description.get_text("\n", strip=True),
+                "job": {
+                    "title": title.get_text(" ", strip=True) if title else None,
+                    "description": description.get_text("\n", strip=True),
+                    "job_url": url,
+                },
             }
         return {"error": "No job description found or access blocked", "url": url}
     except (httpx.HTTPError, ValueError) as exc:

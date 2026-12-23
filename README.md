@@ -55,7 +55,7 @@ On Windows: `%APPDATA%\Claude\claude_desktop_config.json`
 | Tool | Description |
 |------|-------------|
 | `list_job_sites` | Returns all supported site names with notes |
-| `search_jobs` | Search jobs, extract pay/schedule evidence, and optionally cache results |\n| `get_job_by_url` | Resolve an Indeed, LinkedIn, or FedEx job URL from cache or public page |
+| `search_jobs` | Search jobs with full available metadata and optionally cache results |\n| `get_job_by_url` | Resolve an Indeed, LinkedIn, or FedEx job URL from cache or public page |
 
 ### `search_jobs` Parameters
 
@@ -72,7 +72,7 @@ On Windows: `%APPDATA%\Claude\claude_desktop_config.json`
 | `distance` | int | 50 | Search radius in miles |
 | `country_indeed` | str | "usa" | Country for Indeed/Glassdoor |
 | `easy_apply` | bool | None | Easy Apply filter |
-| `fetch_description` | bool | False | Fetch full descriptions on every site that supports it (slower) |
+| `fetch_description` | bool | True | Fetch full descriptions on every site that supports it (slower) |
 | `linkedin_fetch_description` | bool | False | Deprecated alias for `fetch_description` |
 | `linkedin_company_ids` | list[int] | None | Restrict LinkedIn results to these company ids |
 | `enforce_annual_salary` | bool | False | Convert hourly/monthly salaries to annual |
@@ -80,6 +80,8 @@ On Windows: `%APPDATA%\Claude\claude_desktop_config.json`
 | `description_format` | str | "markdown" | "markdown", "html" or "plain" |
 | `proxies` | list[str] | None | Proxy URLs for rate limit avoidance |
 | `user_agent` | str | None | Override the HTTP User-Agent |
+| `exclude_fields` | list[str] | None | Omit named job fields from the response, without changing the cache |
+| `cache_results` | bool | True | Cache full records for supported boards |
 
 ### Supported Sites
 
@@ -116,12 +118,14 @@ If it was not found in a search, the resolver reports that limitation.
 A cached listing is historical and should not be treated as a live availability
 check.
 
-`search_jobs` now returns `pay_evidence` and `schedule_evidence`
-containing literal lines from the listing. These fields are **not** verified
-hourly rates or shift schedules. The default response remains a full job record.
-Pass `compact=True` to avoid sending full descriptions through MCP.
-The complete record is cached regardless of the response format. You can disable
-this using `cache_results=False`.
+Both tools return all available job metadata and descriptions without extracting
+or guessing wages or schedules. `search_jobs` requests full descriptions by default;
+set `fetch_description=False` for faster searches if needed. Both tools accept
+`exclude_fields` (for example, `["description", "company_logo"]`) to omit top-level
+job fields only from the response. `get_job_by_url` returns a single `job` object
+with the available fields from the cache or the public listing. Actual metadata
+varies by source; HTML-only pages may expose fewer fields. Full supported records
+are cached regardless of exclusions. Disable search caching with `cache_results=False`.
 
 The SQLite path defaults to `~/.cache/jobspy-mcp/jobs.sqlite3`. Override it
 with `JOBSPY_CACHE_PATH=/data/jobs.sqlite3`. Do not commit the database to

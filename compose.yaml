@@ -1,0 +1,28 @@
+services:
+  jobspy:
+    build: .
+    restart: unless-stopped
+    environment:
+      JOBSPY_CACHE_PATH: /data/jobs.sqlite3
+    volumes:
+      - jobspy-data:/data
+    ports:
+      - "127.0.0.1:9423:9423"
+    command:
+      - jobspy-mcp
+      - --transport
+      - streamable-http
+      - --host
+      - 0.0.0.0
+      - --port
+      - "9423"
+      - --allowed-host
+      - "localhost:*"
+      - --allowed-host
+      - "127.0.0.1:*"
+      # Add an explicit reachable IP/hostname here when accessing from another machine.
+      # - --allowed-host
+      # - "10.10.10.12:9423"
+
+volumes:
+  jobspy-data:

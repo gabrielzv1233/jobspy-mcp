@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from typing import Annotated, Optional
 
 from mcp.server.fastmcp import FastMCP
 
 from jobspy_mcp.serializer import dataframe_to_json_records
+from jobspy_mcp.cache import find_job, save_jobs
+from jobspy_mcp.resolver import InvalidJobURL, canonical_job_url, fetch_job_page
 
 mcp = FastMCP(
     name="jobspy-mcp",
     instructions=(
         "Search for jobs across LinkedIn, Indeed, Glassdoor, ZipRecruiter, "
         "Google, Bayt, Naukri, and BDJobs. Use search_jobs to query job boards "
-        "and list_job_sites to see available sources."
+        "and list_job_sites to see available sources. Use get_job_by_url "
+        "for individual job links; Indeed job pages may be blocked unless cached."
     ),
 )
 
@@ -53,8 +57,7 @@ def list_job_sites() -> dict:
     name="search_jobs",
     description=(
         "Search for jobs across one or more job boards using JobSpy. "
-        "Returns a list of job postings with title, company, location, salary, "
-        "description, and direct URL. "
+        "Returns all available job metadata and full descriptions by default. "
         "At least search_term or location should be provided for useful results."
     ),
 )
@@ -110,8 +113,8 @@ async def search_jobs(
     fetch_description: Annotated[
         bool,
         "If True, fetch full job descriptions on every site that supports it "
-        "(slower, more requests).",
-    ] = False,
+        "(slower, more requests; enabled by default).",
+    ] = True,
     linkedin_fetch_description: Annotated[
         bool,
         "Deprecated: use fetch_description. Treated as fetch_description=True.",
@@ -141,6 +144,15 @@ async def search_jobs(
         Optional[str],
         "Override the HTTP User-Agent sent to job boards.",
     ] = None,
+    exclude_fields: Annotated[
+        Optional[list[str]],
+        "Job fields to omit from the response, e.g. ['description', 'company_logo']. "
+        "The cache retains the complete record.",
+    ] = None,
+    cache_results: Annotated[
+        bool,
+        "Store returned job records in the persistent SQLite cache (default True).",
+    ] = True,
 ) -> dict:
     """Search jobs across multiple job boards."""
     kwargs: dict = {
@@ -169,7 +181,22 @@ async def search_jobs(
     try:
         df = await asyncio.to_thread(_run_scrape, kwargs)
         records = dataframe_to_json_records(df)
-        return {"total": len(records), "jobs": records}
+        cached = 0
+        cache_warning = None
+        if cache_results:
+            try:
+                cached = await asyncio.to_thread(save_jobs, records)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                cache_warning = f"Job cache unavailable: {exc}"
+        excluded = set(exclude_fields or [])
+        returned = [
+            {k: v for k, v in job.items() if k not in excluded}
+            for job in records
+        ]
+        result = {"total": len(records), "jobs": returned, "cached": cached}
+        if cache_warning:
+            result["cache_warning"] = cache_warning
+        return result
     except Exception as exc:
         return {
             "error": type(exc).__name__,
@@ -185,3 +212,47 @@ def _run_scrape(kwargs: dict):
     # Strip None values so JobSpy applies its own defaults
     clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
     return scrape_jobs(**clean_kwargs)
+
+
+@mcp.tool(
+    name="get_job_by_url",
+    description=(
+        "Resolve an individual Indeed, LinkedIn, or FedEx job posting URL. "
+        "Returns all available job metadata and description in one record. "
+        "Previously searched Indeed jobs are returned from persistent cache "
+        "because direct Indeed listing pages may return 401/403. "
+        "Uncached URLs use an allowlisted HTTP fetch; no guarantee of availability."
+    ),
+)
+async def get_job_by_url(
+    url: Annotated[str, "Public Indeed, LinkedIn, or FedEx HTTPS job URL."],
+    exclude_fields: Annotated[
+        Optional[list[str]],
+        "Job fields to omit from the response, e.g. ['description'].",
+    ] = None,
+) -> dict:
+    try:
+        canonical, key = canonical_job_url(url)
+    except (InvalidJobURL, ValueError) as exc:
+        return {"url": url, "error": str(exc)}
+
+    cached = None
+    if key:
+        try:
+            cached = await asyncio.to_thread(find_job, key)
+        except (OSError, ValueError, sqlite3.Error):
+            pass
+
+    result = (
+        {"url": canonical, **cached}
+        if cached else await asyncio.to_thread(fetch_job_page, canonical)
+    )
+    if "job" in result:
+        excluded = set(exclude_fields or []) | {"pay_evidence", "schedule_evidence"}
+        result["job"] = {k: v for k, v in result["job"].items() if k not in excluded}
+    elif key and key.startswith("indeed:"):
+        result["hint"] = (
+            "Indeed blocks direct job-page requests. Search with search_jobs "
+            "and fetch_description=True to cache the listing by its job key."
+        )
+    return result
